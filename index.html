@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>ערד · ניהול משימות מבצעיות</title>
-    <meta name="description" content="תצוגה מקומית של מאגר משימות ופעולות לאירוע, בלי שרת ובלי מאגר נתונים" />
+    <meta name="description" content="תצוגת מאגר משימות ופעולות לאירוע. בלי כתובת שרת מוצגת דוגמה מקומית." />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -20,11 +20,13 @@
           <a data-nav="events" href="#/events">אירועים</a>
           <a data-nav="templates" href="#/templates">מאגר משימות</a>
         </nav>
-        <p class="aside-note">תצוגה מקומית בלבד. הקובץ נפתח בדפדפן בלי שרת ובלי מאגר נתונים.</p>
+        <p id="source-note" class="aside-note">מוצגת הדוגמה המקומית. כדי לחבר שרת, ממלאים את הכתובת בקובץ config.js.</p>
       </aside>
       <main id="view"></main>
     </div>
+    <script src="config.js"></script>
     <script src="demo.js"></script>
+    <script src="source.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -1,4 +1,5 @@
-const demo = globalThis.DEMO;
+let data = null;
+let sourceMode = "local";
 
 const priorityLabel = { low: "נמוכה", medium: "בינונית", high: "גבוהה", critical: "קריטית" };
 const eventStatusLabel = { open: "פתוח", in_progress: "בביצוע", completed: "הושלם", cancelled: "בוטל" };
@@ -74,12 +75,12 @@ function sortEvents(events) {
 }
 
 function templateUsageCount(templateId) {
-  return demo.events.filter((event) => event.actions.some((action) => action.templateId === templateId)).length;
+  return data.events.filter((event) => event.actions.some((action) => action.templateId === templateId)).length;
 }
 
 function attentionActions() {
   const rows = [];
-  for (const event of demo.events) {
+  for (const event of data.events) {
     if (!isLiveEvent(event)) continue;
     for (const action of orderedActions(event)) {
       if (action.status === "blocked" || (action.status !== "done" && (action.priority === "critical" || action.priority === "high"))) {
@@ -97,7 +98,7 @@ function attentionActions() {
 }
 
 function categoryOrder() {
-  const present = new Set(demo.templates.map((template) => template.category));
+  const present = new Set(data.templates.map((template) => template.category));
   const ordered = categoryPreference.filter((category) => present.has(category));
   const extras = [...present].filter((category) => !categoryPreference.includes(category)).sort((a, b) => a.localeCompare(b, "he"));
   return [...ordered, ...extras];
@@ -122,22 +123,28 @@ function intro(kicker, title, text) {
 }
 
 function dashboardView() {
-  const live = sortEvents(demo.events.filter(isLiveEvent));
+  const live = sortEvents(data.events.filter(isLiveEvent));
   const openActions = live.reduce((sum, event) => sum + event.actions.filter((action) => action.status !== "done").length, 0);
-  const blocked = demo.events.reduce((sum, event) => sum + event.actions.filter((action) => action.status === "blocked").length, 0);
+  const blocked = data.events.reduce((sum, event) => sum + event.actions.filter((action) => action.status === "blocked").length, 0);
   const attention = attentionActions();
 
   return h(
     "div",
     null,
-    intro("חדר מצב", "מה פתוח עכשיו", "תצוגה מקומית של אירועי דוגמה והפעולות שעדיין מופיעות בהם. אין שרת, אין שמירה ואין עריכה."),
+    intro(
+      "חדר מצב",
+      "מה פתוח עכשיו",
+      sourceMode === "server"
+        ? "הנתונים נטענים מהשרת שהוגדר בקובץ config.js. אי אפשר לערוך או לשמור מהמסך הזה."
+        : "תצוגה מקומית של אירועי דוגמה והפעולות שעדיין מופיעות בהם. אין שמירה ואין עריכה.",
+    ),
     h(
       "section",
       { class: "stats" },
       stat("אירועים פעילים", live.length),
       stat("פעולות שטרם הושלמו", openActions),
       stat("פעולות חסומות", blocked),
-      stat("משימות במאגר", demo.templates.length),
+      stat("משימות במאגר", data.templates.length),
     ),
     h(
       "div",
@@ -197,7 +204,7 @@ function dashboardView() {
             ),
           ),
         ),
-        h("a", { class: "library-link", href: "#/templates" }, `למאגר המשימות (${demo.templates.length})`),
+        h("a", { class: "library-link", href: "#/templates" }, `למאגר המשימות (${data.templates.length})`),
       ),
     ),
   );
@@ -208,11 +215,17 @@ function stat(label, value) {
 }
 
 function eventsView() {
-  const events = sortEvents(demo.events);
+  const events = sortEvents(data.events);
   return h(
     "div",
     null,
-    intro("אירועים", "כל האירועים", "לכל אירוע מוצגת רשימת הפעולות שלו. זו דוגמה קבועה בקובץ המקומי, בלי יצירה או מחיקה."),
+    intro(
+      "אירועים",
+      "כל האירועים",
+      sourceMode === "server"
+        ? "לכל אירוע מוצגת רשימת הפעולות שלו, כפי שהתקבלה מהשרת."
+        : "לכל אירוע מוצגת רשימת הפעולות שלו. זו דוגמה קבועה בקובץ המקומי, בלי יצירה או מחיקה.",
+    ),
     h(
       "div",
       { class: "stack" },
@@ -265,13 +278,15 @@ function templatesView() {
     intro(
       "מאגר",
       "משימות מוכנות מראש",
-      "אלה המשימות לדוגמה. בתצוגה הזו אי אפשר לערוך אותן. פעולה שמופיעה באירוע היא עותק, והנוסח שלה יכול להיות שונה מהמשימה כאן.",
+      sourceMode === "server"
+        ? "המשימות נטענות מהשרת. פעולה שמופיעה באירוע היא עותק, והנוסח שלה יכול להיות שונה מהמשימה כאן."
+        : "אלה המשימות לדוגמה. בתצוגה הזו אי אפשר לערוך אותן. פעולה שמופיעה באירוע היא עותק, והנוסח שלה יכול להיות שונה מהמשימה כאן.",
     ),
     h(
       "div",
       { class: "groups" },
       categoryOrder().map((category) => {
-        const items = demo.templates
+        const items = data.templates
           .filter((template) => template.category === category)
           .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority] || a.title.localeCompare(b.title, "he"));
         return h(
@@ -318,7 +333,7 @@ function templatesView() {
 }
 
 function eventView(eventId) {
-  const event = demo.events.find((item) => item.id === eventId);
+  const event = data.events.find((item) => item.id === eventId);
   if (!event) {
     return h(
       "div",
@@ -381,7 +396,7 @@ function fact(label, value) {
 }
 
 function actionCard(action) {
-  const origin = action.templateId ? demo.templates.find((template) => template.id === action.templateId) : undefined;
+  const origin = action.templateId ? data.templates.find((template) => template.id === action.templateId) : undefined;
   const diverged = origin ? signature(origin.title, origin.description, origin.steps) !== signature(action.title, action.description, action.steps.map((step) => step.text)) : false;
   const classes = ["card", action.status === "blocked" ? "card-blocked" : "", action.status === "done" ? "card-done" : ""].filter(Boolean).join(" ");
   return h(
@@ -438,9 +453,23 @@ function parseRoute() {
   return { name: "missing" };
 }
 
+function sourceNote() {
+  if (sourceMode === "server") return "הנתונים נטענים מהשרת שהוגדר בקובץ config.js. התצוגה לקריאה בלבד.";
+  return "מוצגת הדוגמה המקומית. כדי לחבר שרת, ממלאים את הכתובת בקובץ config.js. כל עוד היא ריקה אין פנייה לרשת.";
+}
+
+function applySourceNote() {
+  const note = document.getElementById("source-note");
+  if (note) note.textContent = sourceNote();
+}
+
+function showLoadError(title, message) {
+  document.getElementById("view").replaceChildren(intro(null, title, message));
+}
+
 function render() {
-  if (!demo || !Array.isArray(demo.events) || !Array.isArray(demo.templates)) {
-    document.getElementById("view").replaceChildren(intro(null, "הדוגמה לא נטענה", "הקובץ demo.js חסר או לא נפתח ליד index.html."));
+  if (!data || !Array.isArray(data.events) || !Array.isArray(data.templates)) {
+    showLoadError("הנתונים לא נטענו", "הקובץ demo.js חסר או לא נפתח ליד index.html.");
     return;
   }
   const route = parseRoute();
@@ -462,5 +491,45 @@ function render() {
   view.replaceChildren(screen);
 }
 
-window.addEventListener("hashchange", render);
-render();
+function configuredServer() {
+  const config = globalThis.ARAD_CONFIG;
+  if (!config || typeof config.serverUrl !== "string") return "";
+  return config.serverUrl.trim();
+}
+
+function start() {
+  if (!configuredServer()) {
+    try {
+      data = globalThis.normalizeOpsState(globalThis.DEMO);
+      sourceMode = "local";
+      applySourceNote();
+      render();
+    } catch (error) {
+      showLoadError("הדוגמה לא נטענה", error instanceof Error ? error.message : "הדוגמה המקומית לא תקינה.");
+    }
+    return;
+  }
+  if (typeof globalThis.loadOpsState !== "function") {
+    showLoadError("החיבור לא מוכן", "הקובץ source.js חסר או לא נפתח ליד index.html.");
+    return;
+  }
+  document.getElementById("view").replaceChildren(intro("שרת", "מתחבר", "טוען נתונים מהשרת שהוגדר בקובץ config.js."));
+  globalThis.loadOpsState().then(
+    (loaded) => {
+      data = loaded.data;
+      sourceMode = loaded.source;
+      applySourceNote();
+      render();
+    },
+    (error) => {
+      sourceMode = "server";
+      applySourceNote();
+      showLoadError("לא הצלחתי לטעון מהשרת", error instanceof Error ? error.message : "שגיאה לא ידועה.");
+    },
+  );
+}
+
+window.addEventListener("hashchange", () => {
+  if (data) render();
+});
+start();
