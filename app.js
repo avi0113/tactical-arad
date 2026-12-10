@@ -1,12 +1,17 @@
 let data = null;
 let sourceMode = "local";
+let canEdit = false;
 
-const priorityLabel = { low: "נמוכה", medium: "בינונית", high: "גבוהה", critical: "קריטית" };
-const eventStatusLabel = { open: "פתוח", in_progress: "בביצוע", completed: "הושלם", cancelled: "בוטל" };
-const actionStatusLabel = { pending: "ממתינה", in_progress: "בביצוע", done: "הושלמה", blocked: "חסומה" };
-const priorityRank = { critical: 0, high: 1, medium: 2, low: 3 };
-const eventStatusRank = { in_progress: 0, open: 1, completed: 2, cancelled: 3 };
-const categoryPreference = ["פיקוד ושליטה", "ביטחון", "חירום והצלה", "רפואה", "אוכלוסייה", "הסברה", "תשתיות", "לוגיסטיקה"];
+const UNITS = globalThis.HAIR_COLOR_UNITS || ["גרם", "יחידות", 'מ"ל'];
+const STORAGE_KEY = globalThis.HAIR_COLOR_STORAGE_KEY || "hairColorState";
+
+const categoryTone = {
+  צבע: "tone-color",
+  מפתח: "tone-developer",
+  טונר: "tone-toner",
+  טיפול: "tone-care",
+  תוסף: "tone-addon",
+};
 
 function h(tag, props, ...children) {
   const node = document.createElement(tag);
@@ -14,7 +19,11 @@ function h(tag, props, ...children) {
     for (const [key, value] of Object.entries(props)) {
       if (value == null || value === false) continue;
       if (key === "class") node.className = value;
-      else node.setAttribute(key, String(value));
+      else if (key === "dataset") {
+        for (const [dk, dv] of Object.entries(value)) node.dataset[dk] = String(dv);
+      } else if (key.startsWith("on") && typeof value === "function") {
+        node.addEventListener(key.slice(2).toLowerCase(), value);
+      } else node.setAttribute(key, String(value));
     }
   }
   append(node, children);
@@ -30,121 +39,465 @@ function append(node, children) {
   }
 }
 
+function newId(prefix) {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  return `${prefix}-${Date.now().toString(36)}`;
+}
+
 function formatWhen(iso) {
   return new Intl.DateTimeFormat("he-IL", {
     timeZone: "Asia/Jerusalem",
     day: "numeric",
     month: "short",
+    year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(iso));
 }
 
-function formatMinutes(minutes) {
-  if (!minutes) return "ללא הערכת זמן";
-  return minutes === 1 ? "דקה" : `${minutes} דקות`;
+function productById(id) {
+  return data.products.find((item) => item.id === id);
 }
 
-function orderedActions(event) {
-  return [...event.actions].sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt));
+function productLabel(id) {
+  const product = productById(id);
+  if (!product) return "מוצר לא ידוע";
+  return product.brand ? `${product.name} · ${product.brand}` : product.name;
 }
 
-function actionProgress(actions) {
-  const total = actions.length;
-  const done = actions.filter((action) => action.status === "done").length;
-  const blocked = actions.filter((action) => action.status === "blocked").length;
-  const active = actions.filter((action) => action.status === "in_progress").length;
-  const pending = actions.filter((action) => action.status === "pending").length;
-  return { total, done, blocked, active, pending };
-}
-
-function isLiveEvent(event) {
-  return event.status === "open" || event.status === "in_progress";
-}
-
-function nextOpenAction(event) {
-  return orderedActions(event).find((action) => action.status !== "done");
-}
-
-function sortEvents(events) {
-  return [...events].sort((a, b) => {
-    const byStatus = eventStatusRank[a.status] - eventStatusRank[b.status];
-    if (byStatus !== 0) return byStatus;
-    return b.startedAt.localeCompare(a.startedAt);
-  });
-}
-
-function templateUsageCount(templateId) {
-  return data.events.filter((event) => event.actions.some((action) => action.templateId === templateId)).length;
-}
-
-function attentionActions() {
-  const rows = [];
-  for (const event of data.events) {
-    if (!isLiveEvent(event)) continue;
-    for (const action of orderedActions(event)) {
-      if (action.status === "blocked" || (action.status !== "done" && (action.priority === "critical" || action.priority === "high"))) {
-        rows.push({ event, action });
-      }
-    }
-  }
-  return rows
-    .sort((a, b) => {
-      const blocked = Number(b.action.status === "blocked") - Number(a.action.status === "blocked");
-      if (blocked !== 0) return blocked;
-      return priorityRank[a.action.priority] - priorityRank[b.action.priority];
-    })
-    .slice(0, 6);
-}
-
-function categoryOrder() {
-  const present = new Set(data.templates.map((template) => template.category));
-  const ordered = categoryPreference.filter((category) => present.has(category));
-  const extras = [...present].filter((category) => !categoryPreference.includes(category)).sort((a, b) => a.localeCompare(b, "he"));
-  return [...ordered, ...extras];
-}
-
-function signature(title, description, steps) {
-  return JSON.stringify({ title, description, steps });
-}
-
-function progressBar(done, total) {
-  const percent = total === 0 ? 0 : Math.round((done / total) * 100);
-  return h(
-    "div",
-    { class: "progress" },
-    h("div", { class: "progress-track" }, h("div", { class: "progress-fill", style: `width:${percent}%` })),
-    h("span", { class: "progress-label" }, `${percent}%`),
-  );
+function categoryPill(category) {
+  const tone = categoryTone[category] || "tone-default";
+  return h("span", { class: `pill ${tone}` }, category || "כללי");
 }
 
 function intro(kicker, title, text) {
   return h("div", { class: "intro" }, kicker ? h("p", { class: "kicker" }, kicker) : null, h("h1", { class: "display" }, title), text ? h("p", null, text) : null);
 }
 
-function dashboardView() {
-  const live = sortEvents(data.events.filter(isLiveEvent));
-  const openActions = live.reduce((sum, event) => sum + event.actions.filter((action) => action.status !== "done").length, 0);
-  const blocked = data.events.reduce((sum, event) => sum + event.actions.filter((action) => action.status === "blocked").length, 0);
-  const attention = attentionActions();
+function readonlyNote() {
+  if (canEdit) return null;
+  return h("p", { class: "readonly-banner" }, "הנתונים נטענים מהשרת — תצוגה לקריאה בלבד. אין שמירה או עריכה מהמסך.");
+}
 
+function linesTable(lines, { snapshot = false } = {}) {
+  if (!lines.length) return h("p", { class: "fine" }, "אין שורות ערבוב.");
+  return h(
+    "table",
+    { class: "ingredient-table" },
+    h(
+      "thead",
+      null,
+      h("tr", null, h("th", null, "מוצר"), h("th", null, "כמות"), h("th", null, "יחידה")),
+    ),
+    h(
+      "tbody",
+      null,
+      lines.map((line) => {
+        const name = snapshot ? line.productName || productLabel(line.productId) : productLabel(line.productId);
+        return h("tr", null, h("td", null, name), h("td", null, String(line.quantity)), h("td", null, line.unit));
+      }),
+    ),
+  );
+}
+
+function persist() {
+  if (!canEdit || !data) return;
+  try {
+    const normalized = globalThis.normalizeHairColorState(data);
+    data = normalized;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : "שגיאה בשמירה");
+  }
+}
+
+function snapshotFromFormula(formula) {
+  return {
+    formulaId: formula.id,
+    formulaName: formula.name,
+    lines: formula.lines.map((line) => {
+      const product = productById(line.productId);
+      return {
+        productId: line.productId,
+        productName: product ? product.name : "",
+        quantity: line.quantity,
+        unit: line.unit,
+      };
+    }),
+  };
+}
+
+function closeModal() {
+  const root = document.getElementById("modal-root");
+  if (root) root.replaceChildren();
+}
+
+function openModal(title, body, actions) {
+  const root = document.getElementById("modal-root");
+  root.replaceChildren(
+    h(
+      "div",
+      { class: "modal-backdrop", onClick: (event) => event.target === event.currentTarget && closeModal() },
+      h(
+        "div",
+        { class: "modal", role: "dialog", "aria-modal": "true" },
+        h("h2", { class: "display" }, title),
+        body,
+        h("div", { class: "modal-actions" }, ...actions),
+      ),
+    ),
+  );
+}
+
+function formField(label, control) {
+  return h("div", { class: "form-field" }, h("label", null, label), control);
+}
+
+function productForm(product) {
+  const isNew = !product;
+  const draft = product
+    ? { ...product }
+    : { id: newId("p"), name: "", brand: "", category: "צבע", notes: "", createdAt: new Date().toISOString() };
+
+  const nameInput = h("input", { type: "text", required: true, value: draft.name, maxlength: 200 });
+  const brandInput = h("input", { type: "text", value: draft.brand, maxlength: 80 });
+  const categoryInput = h(
+    "select",
+    null,
+    ["צבע", "מפתח", "טונר", "טיפול", "תוסף", "אחר"].map((value) => h("option", { value, selected: draft.category === value ? true : null }, value)),
+  );
+  const notesInput = h("textarea", null, draft.notes);
+  const errorBox = h("p", { class: "form-error", hidden: true });
+
+  const body = h(
+    "form",
+    {
+      id: "product-form",
+      onSubmit: (event) => {
+        event.preventDefault();
+        errorBox.hidden = true;
+        const now = new Date().toISOString();
+        const next = {
+          ...draft,
+          name: nameInput.value.trim(),
+          brand: brandInput.value.trim(),
+          category: categoryInput.value === "אחר" ? "" : categoryInput.value,
+          notes: notesInput.value.trim(),
+          updatedAt: now,
+          createdAt: isNew ? now : draft.createdAt,
+        };
+        try {
+          globalThis.normalizeHairColorState({
+            products: [next],
+            formulas: [{ id: "x", name: "y", lines: [] }],
+            usageLog: [],
+          });
+        } catch (error) {
+          errorBox.hidden = false;
+          errorBox.textContent = error instanceof Error ? error.message : "שגיאה";
+          return;
+        }
+        if (isNew) data.products.push(next);
+        else {
+          const index = data.products.findIndex((item) => item.id === next.id);
+          if (index >= 0) data.products[index] = next;
+        }
+        persist();
+        closeModal();
+        render();
+      },
+    },
+    formField("שם המוצר", nameInput),
+    formField("מותג", brandInput),
+    formField("קטגוריה", categoryInput),
+    formField("הערות", notesInput),
+    errorBox,
+  );
+
+  openModal(isNew ? "מוצר חדש" : "עריכת מוצר", body, [
+    h("button", { type: "button", class: "button button-ghost", onClick: closeModal }, "ביטול"),
+    h("button", { type: "submit", class: "button", form: "product-form" }, "שמירה"),
+  ]);
+}
+
+function deleteProduct(id) {
+  const used = data.formulas.some((formula) => formula.lines.some((line) => line.productId === id));
+  if (used) {
+    window.alert("לא ניתן למחוק מוצר שמופיע במתכון. הסירו אותו מהמתכונים קודם.");
+    return;
+  }
+  if (!window.confirm("למחוק את המוצר?")) return;
+  data.products = data.products.filter((item) => item.id !== id);
+  persist();
+  render();
+}
+
+function lineEditorRows(initialLines, { snapshot = false } = {}) {
+  const container = h("div", { class: "line-editor" });
+  const rows = [];
+
+  function addRow(line) {
+    const productSelect = h(
+      "select",
+      null,
+      h("option", { value: "" }, "בחירת מוצר"),
+      data.products.map((product) =>
+        h("option", { value: product.id, selected: line?.productId === product.id ? true : null }, productLabel(product.id)),
+      ),
+    );
+    const qtyInput = h("input", { type: "number", min: "0.001", step: "any", value: line?.quantity ?? "" });
+    const unitSelect = h(
+      "select",
+      null,
+      UNITS.map((unit) => h("option", { selected: (line?.unit || UNITS[0]) === unit ? true : null }, unit)),
+    );
+    const removeBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "button button-ghost",
+        onClick: () => {
+          rowEl.remove();
+          const idx = rows.indexOf(rowEl);
+          if (idx >= 0) rows.splice(idx, 1);
+        },
+      },
+      "הסרה",
+    );
+    const rowEl = h("div", { class: "line-row" }, productSelect, qtyInput, unitSelect, removeBtn);
+    rowEl._fields = { productSelect, qtyInput, unitSelect };
+    rows.push(rowEl);
+    container.append(rowEl);
+  }
+
+  container.append(h("p", { class: "section-label" }, snapshot ? "שורות ערבוב (עותק שנשמר)" : "שורות ערבוב"));
+  if (initialLines.length) initialLines.forEach((line) => addRow(line));
+  else addRow();
+  container.append(
+    h(
+      "button",
+      {
+        type: "button",
+        class: "button button-ghost",
+        style: "margin-top:0.5rem",
+        onClick: () => addRow(),
+      },
+      "הוספת שורה",
+    ),
+  );
+
+  function readLines() {
+    return rows.map((row) => ({
+      productId: row._fields.productSelect.value,
+      quantity: Number(row._fields.qtyInput.value),
+      unit: row._fields.unitSelect.value,
+    }));
+  }
+
+  return { container, readLines };
+}
+
+function formulaForm(formula) {
+  const isNew = !formula;
+  const draft = formula
+    ? { ...formula, lines: formula.lines.map((line) => ({ ...line })) }
+    : { id: newId("f"), name: "", description: "", lines: [], createdAt: new Date().toISOString() };
+  const nameInput = h("input", { type: "text", required: true, value: draft.name, maxlength: 200 });
+  const descInput = h("textarea", null, draft.description);
+  const { container: linesBox, readLines } = lineEditorRows(draft.lines);
+  const errorBox = h("p", { class: "form-error", hidden: true });
+
+  const body = h(
+    "form",
+    {
+      id: "formula-form",
+      onSubmit: (event) => {
+        event.preventDefault();
+        errorBox.hidden = true;
+        const now = new Date().toISOString();
+        const next = {
+          ...draft,
+          name: nameInput.value.trim(),
+          description: descInput.value.trim(),
+          lines: readLines(),
+          updatedAt: now,
+          createdAt: isNew ? now : draft.createdAt,
+        };
+        try {
+          const probe = globalThis.normalizeHairColorState({ products: data.products, formulas: [next], usageLog: [] });
+          next.lines = probe.formulas[0].lines;
+        } catch (error) {
+          errorBox.hidden = false;
+          errorBox.textContent = error instanceof Error ? error.message : "שגיאה";
+          return;
+        }
+        if (isNew) data.formulas.push(next);
+        else {
+          const index = data.formulas.findIndex((item) => item.id === next.id);
+          if (index >= 0) data.formulas[index] = next;
+        }
+        persist();
+        closeModal();
+        render();
+      },
+    },
+    formField("שם המתכון", nameInput),
+    formField("תיאור", descInput),
+    linesBox,
+    errorBox,
+  );
+
+  openModal(isNew ? "מתכון חדש" : "עריכת מתכון", body, [
+    h("button", { type: "button", class: "button button-ghost", onClick: closeModal }, "ביטול"),
+    h("button", { type: "submit", class: "button", form: "formula-form" }, "שמירה"),
+  ]);
+}
+
+function deleteFormula(id) {
+  if (!window.confirm("למחוק את המתכון מהספרייה? רשומות יומן השימוש נשמרות כעותקים.")) return;
+  data.formulas = data.formulas.filter((item) => item.id !== id);
+  persist();
+  render();
+}
+
+function usageForm(entry) {
+  const isNew = !entry || !data.usageLog.some((item) => item.id === entry.id);
+  const draft = entry
+    ? { ...entry, lines: entry.lines.map((line) => ({ ...line })) }
+    : {
+        id: newId("u"),
+        formulaId: "",
+        formulaName: "",
+        clientName: "",
+        notes: "",
+        lines: [],
+        performedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+      };
+
+  const formulaSelect = h(
+    "select",
+    null,
+    h("option", { value: "" }, "בחירת מתכון מהספרייה"),
+    data.formulas.map((formula) => h("option", { value: formula.id, selected: draft.formulaId === formula.id ? true : null }, formula.name)),
+  );
+  const clientInput = h("input", { type: "text", value: draft.clientName, maxlength: 120 });
+  const performedInput = h("input", {
+    type: "datetime-local",
+    value: draft.performedAt.slice(0, 16),
+  });
+  const notesInput = h("textarea", null, draft.notes);
+  const { container: linesBox, readLines } = lineEditorRows(
+    draft.lines.length ? draft.lines : [],
+    { snapshot: true },
+  );
+  const errorBox = h("p", { class: "form-error", hidden: true });
+
+  const body = h(
+    "form",
+    {
+      id: "usage-form",
+      onSubmit: (event) => {
+        event.preventDefault();
+        errorBox.hidden = true;
+        const now = new Date().toISOString();
+        let lines = readLines().map((line) => ({
+          ...line,
+          productName: productById(line.productId)?.name || line.productName || "",
+        }));
+        let formulaName = draft.formulaName;
+        let formulaId = draft.formulaId || null;
+        if (isNew && formulaSelect.value) {
+          const formula = data.formulas.find((item) => item.id === formulaSelect.value);
+          if (formula) {
+            const snap = snapshotFromFormula(formula);
+            const hasLines = lines.some((line) => line.productId);
+            if (!hasLines) {
+              lines = snap.lines;
+            }
+            formulaName = snap.formulaName;
+            formulaId = snap.formulaId;
+          }
+        }
+        const next = {
+          ...draft,
+          formulaId,
+          formulaName: formulaName || nameFromLines(lines),
+          clientName: clientInput.value.trim(),
+          notes: notesInput.value.trim(),
+          lines,
+          performedAt: new Date(performedInput.value).toISOString(),
+          updatedAt: now,
+          createdAt: isNew ? now : draft.createdAt,
+        };
+        try {
+          globalThis.normalizeHairColorState({ products: data.products, formulas: data.formulas, usageLog: [next] });
+        } catch (error) {
+          errorBox.hidden = false;
+          errorBox.textContent = error instanceof Error ? error.message : "שגיאה";
+          return;
+        }
+        if (isNew) data.usageLog.unshift(next);
+        else {
+          const index = data.usageLog.findIndex((item) => item.id === next.id);
+          if (index >= 0) data.usageLog[index] = next;
+        }
+        persist();
+        closeModal();
+        render();
+      },
+    },
+    isNew ? formField("מתכון מהספרייה", formulaSelect) : null,
+    formField("שם המתכון (כפי שנשמר)", h("input", { type: "text", value: draft.formulaName, readOnly: true })),
+    formField("שם לקוחה", clientInput),
+    formField("מועד ביצוע", performedInput),
+    formField("הערות", notesInput),
+    linesBox,
+    h("p", { class: "fine" }, "עריכת מתכון בספרייה לא משנה רשומות קיימות ביומן."),
+    errorBox,
+  );
+
+  openModal(isNew ? "רשומת שימוש חדשה" : "עריכת רשומת שימוש", body, [
+    h("button", { type: "button", class: "button button-ghost", onClick: closeModal }, "ביטול"),
+    h("button", { type: "submit", class: "button", form: "usage-form" }, "שמירה"),
+  ]);
+}
+
+function nameFromLines(lines) {
+  return lines.length ? "מתכון מותאם" : "ללא שם";
+}
+
+function deleteUsage(id) {
+  if (!window.confirm("למחוק את הרשומה מיומן השימוש?")) return;
+  data.usageLog = data.usageLog.filter((item) => item.id !== id);
+  persist();
+  render();
+}
+
+function stat(label, value) {
+  return h("div", { class: "stat" }, h("span", null, label), h("strong", { class: "display" }, String(value)));
+}
+
+function dashboardView() {
+  const recent = [...data.usageLog].sort((a, b) => b.performedAt.localeCompare(a.performedAt)).slice(0, 5);
   return h(
     "div",
     null,
+    readonlyNote(),
     intro(
-      "חדר מצב",
-      "מה פתוח עכשיו",
-      sourceMode === "server"
-        ? "הנתונים נטענים מהשרת שהוגדר בקובץ config.js. אי אפשר לערוך או לשמור מהמסך הזה."
-        : "תצוגה מקומית של אירועי דוגמה והפעולות שעדיין מופיעות בהם. אין שמירה ואין עריכה.",
+      "סקירה",
+      "לוח בקרה",
+      canEdit
+        ? "מוצרים, מתכונים ויומן שימוש נשמרים בדפדפן. שינוי מתכון בספרייה לא משנה רשומות ישנות ביומן."
+        : "תצוגת נתונים מהשרת.",
     ),
     h(
       "section",
       { class: "stats" },
-      stat("אירועים פעילים", live.length),
-      stat("פעולות שטרם הושלמו", openActions),
-      stat("פעולות חסומות", blocked),
-      stat("משימות במאגר", data.templates.length),
+      stat("מוצרים בקטלוג", data.products.length),
+      stat("מתכונים בספרייה", data.formulas.length),
+      stat("רשומות ביומן", data.usageLog.length),
+      stat("קטגוריות מוצרים", new Set(data.products.map((p) => p.category || "כללי")).size),
     ),
     h(
       "div",
@@ -152,85 +505,168 @@ function dashboardView() {
       h(
         "section",
         null,
-        h("h2", { class: "section-label" }, "אירועים פעילים"),
+        h("h2", { class: "section-label" }, "שימושים אחרונים"),
         h(
           "div",
           { class: "stack" },
-          live.map((event) => {
-            const progress = actionProgress(event.actions);
-            const next = nextOpenAction(event);
-            return h(
-              "a",
-              { class: "card card-link", href: `#/events/${event.id}` },
-              h(
-                "div",
-                { class: "row" },
+          recent.length
+            ? recent.map((entry) =>
                 h(
-                  "div",
-                  null,
-                  h("h3", null, event.title),
-                  h("p", { class: "meta" }, [event.location || "ללא מיקום", event.commander ? ` · ${event.commander}` : ""].join("")),
+                  "article",
+                  { class: "card" },
+                  h(
+                    "div",
+                    { class: "row" },
+                    h("div", null, h("h3", null, entry.formulaName), h("p", { class: "meta" }, `${entry.clientName || "ללא שם לקוחה"} · ${formatWhen(entry.performedAt)}`)),
+                    h("span", { class: "pill tone-snapshot" }, "עותק שנשמר"),
+                  ),
+                  linesTable(entry.lines, { snapshot: true }),
                 ),
-                h("span", { class: `pill tone-${event.status}` }, eventStatusLabel[event.status]),
-              ),
-              progressBar(progress.done, progress.total),
-              h("p", { class: "progress-copy" }, `${progress.done} מתוך ${progress.total} פעולות הושלמו${next ? ` · הבאה: ${next.title}` : ""}`),
-            );
-          }),
+              )
+            : h("p", { class: "fine" }, "עדיין אין רשומות ביומן."),
         ),
       ),
       h(
         "section",
         null,
-        h("h2", { class: "section-label" }, "דורש טיפול"),
+        h("h2", { class: "section-label" }, "מתכונים פופולריים"),
         h(
           "div",
           { class: "stack-tight" },
-          attention.map(({ event, action }) =>
+          data.formulas.slice(0, 4).map((formula) =>
             h(
               "a",
-              { class: "card card-link", href: `#/events/${event.id}` },
-              h(
-                "div",
-                { class: "row" },
-                h("span", { style: "font-size:0.875rem;font-weight:500" }, action.title),
-                h("span", { class: `pill tone-${action.priority}` }, priorityLabel[action.priority]),
-              ),
-              h(
-                "p",
-                { class: "fine" },
-                `${event.title} · ${actionStatusLabel[action.status]}${action.status === "blocked" && action.notes ? ` · ${action.notes}` : ""}`,
-              ),
+              { class: "card card-link", href: `#/formulas` },
+              h("h3", null, formula.name),
+              h("p", { class: "fine" }, `${formula.lines.length} שורות ערבוב`),
             ),
           ),
         ),
-        h("a", { class: "library-link", href: "#/templates" }, `למאגר המשימות (${data.templates.length})`),
+        h("a", { class: "library-link", href: "#/products" }, "לקטלוג המוצרים"),
       ),
     ),
   );
 }
 
-function stat(label, value) {
-  return h("div", { class: "stat" }, h("span", null, label), h("strong", { class: "display" }, String(value)));
-}
-
-function eventsView() {
-  const events = sortEvents(data.events);
+function productsView() {
+  const sorted = [...data.products].sort((a, b) => a.name.localeCompare(b.name, "he"));
   return h(
     "div",
     null,
-    intro(
-      "אירועים",
-      "כל האירועים",
-      sourceMode === "server"
-        ? "לכל אירוע מוצגת רשימת הפעולות שלו, כפי שהתקבלה מהשרת."
-        : "לכל אירוע מוצגת רשימת הפעולות שלו. זו דוגמה קבועה בקובץ המקומי, בלי יצירה או מחיקה.",
+    readonlyNote(),
+    h(
+      "div",
+      { class: "section-head" },
+      intro("קטלוג", "מוצרי צבע וטיפול", "צבעים, מפתחים, טונרים ותוספים שמופיעים במתכונים."),
+      canEdit ? h("button", { type: "button", class: "button", onClick: () => productForm() }, "מוצר חדש") : null,
+    ),
+    h(
+      "div",
+      { class: "template-grid" },
+      sorted.map((product) =>
+        h(
+          "article",
+          { class: "card" },
+          h(
+            "div",
+            { class: "row" },
+            h("div", null, h("h3", null, product.name), h("p", { class: "meta" }, product.brand || "ללא מותג")),
+            categoryPill(product.category),
+          ),
+          product.notes ? h("p", { class: "copy" }, product.notes) : null,
+          canEdit
+            ? h(
+                "div",
+                { class: "button-group", style: "margin-top:0.75rem" },
+                h("button", { type: "button", class: "button button-ghost", onClick: () => productForm(product) }, "עריכה"),
+                h("button", { type: "button", class: "button button-danger", onClick: () => deleteProduct(product.id) }, "מחיקה"),
+              )
+            : null,
+        ),
+      ),
+    ),
+  );
+}
+
+function formulasView() {
+  const sorted = [...data.formulas].sort((a, b) => a.name.localeCompare(b.name, "he"));
+  return h(
+    "div",
+    null,
+    readonlyNote(),
+    h(
+      "div",
+      { class: "section-head" },
+      intro("ספרייה", "מתכוני ערבוב", "מתכון מלא הוא רשימת מוצרים עם כמות ויחידת מידה."),
+      canEdit ? h("button", { type: "button", class: "button", onClick: () => formulaForm() }, "מתכון חדש") : null,
     ),
     h(
       "div",
       { class: "stack" },
-      events.map((event) => {
-        const progress = actionProgress(event.actions);
+      sorted.map((formula) =>
+        h(
+          "article",
+          { class: "card" },
+          h("h3", null, formula.name),
+          formula.description ? h("p", { class: "copy" }, formula.description) : null,
+          linesTable(formula.lines),
+          h("p", { class: "fine" }, `עודכן ${formatWhen(formula.updatedAt)}`),
+          canEdit
+            ? h(
+                "div",
+                { class: "button-group", style: "margin-top:0.75rem" },
+                h("button", { type: "button", class: "button button-ghost", onClick: () => formulaForm(formula) }, "עריכה"),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "button button-ghost",
+                    onClick: () => {
+                      const snap = snapshotFromFormula(formula);
+                      usageForm({
+                        id: newId("u"),
+                        formulaId: snap.formulaId,
+                        formulaName: snap.formulaName,
+                        clientName: "",
+                        notes: "",
+                        lines: snap.lines,
+                        performedAt: new Date().toISOString(),
+                        createdAt: new Date().toISOString(),
+                      });
+                    },
+                  },
+                  "תיעוד שימוש",
+                ),
+                h("button", { type: "button", class: "button button-danger", onClick: () => deleteFormula(formula.id) }, "מחיקה"),
+              )
+            : null,
+        ),
+      ),
+    ),
+  );
+}
+
+function usageView() {
+  const sorted = [...data.usageLog].sort((a, b) => b.performedAt.localeCompare(a.performedAt));
+  return h(
+    "div",
+    null,
+    readonlyNote(),
+    h(
+      "div",
+      { class: "section-head" },
+      intro("יומן", "יומן שימוש", "כל רשומה שומרת עותק של המתכון ברגע השמירה."),
+      canEdit ? h("button", { type: "button", class: "button", onClick: () => usageForm() }, "רשומה חדשה") : null,
+    ),
+    h(
+      "div",
+      { class: "stack" },
+      sorted.map((entry) => {
+        const master = entry.formulaId ? data.formulas.find((item) => item.id === entry.formulaId) : null;
+        const diverged =
+          master &&
+          JSON.stringify(master.lines) !==
+            JSON.stringify(entry.lines.map(({ productId, quantity, unit }) => ({ productId, quantity, unit })));
         return h(
           "article",
           { class: "card" },
@@ -240,205 +676,24 @@ function eventsView() {
             h(
               "div",
               null,
-              h("a", { class: "title-link", href: `#/events/${event.id}` }, h("h3", null, event.title)),
-              h(
-                "p",
-                { class: "meta" },
-                `${event.eventType}${event.location ? ` · ${event.location}` : ""}${event.commander ? ` · ${event.commander}` : ""} · ${formatWhen(event.startedAt)}`,
-              ),
+              h("h3", null, entry.formulaName),
+              h("p", { class: "meta" }, `${entry.clientName || "ללא שם לקוחה"} · ${formatWhen(entry.performedAt)}`),
             ),
-            h(
-              "div",
-              { class: "pills" },
-              h("span", { class: `pill tone-${event.severity}` }, priorityLabel[event.severity]),
-              h("span", { class: `pill tone-${event.status}` }, eventStatusLabel[event.status]),
-            ),
+            h("span", { class: "pill tone-snapshot" }, diverged ? "שונה מהספרייה היום" : "עותק שנשמר"),
           ),
-          progressBar(progress.done, progress.total),
-          h(
-            "div",
-            { class: "row-wrap" },
-            h(
-              "p",
-              { class: "progress-copy" },
-              `${progress.done} מתוך ${progress.total} פעולות הושלמו${progress.blocked ? ` · ${progress.blocked} חסומות` : ""}`,
-            ),
-            h("a", { class: "button", href: `#/events/${event.id}` }, "לרשימת הפעולות"),
-          ),
+          entry.notes ? h("p", { class: "copy" }, entry.notes) : null,
+          linesTable(entry.lines, { snapshot: true }),
+          canEdit
+            ? h(
+                "div",
+                { class: "button-group", style: "margin-top:0.75rem" },
+                h("button", { type: "button", class: "button button-ghost", onClick: () => usageForm(entry) }, "עריכה"),
+                h("button", { type: "button", class: "button button-danger", onClick: () => deleteUsage(entry.id) }, "מחיקה"),
+              )
+            : null,
         );
       }),
     ),
-  );
-}
-
-function templatesView() {
-  return h(
-    "div",
-    null,
-    intro(
-      "מאגר",
-      "משימות מוכנות מראש",
-      sourceMode === "server"
-        ? "המשימות נטענות מהשרת. פעולה שמופיעה באירוע היא עותק, והנוסח שלה יכול להיות שונה מהמשימה כאן."
-        : "אלה המשימות לדוגמה. בתצוגה הזו אי אפשר לערוך אותן. פעולה שמופיעה באירוע היא עותק, והנוסח שלה יכול להיות שונה מהמשימה כאן.",
-    ),
-    h(
-      "div",
-      { class: "groups" },
-      categoryOrder().map((category) => {
-        const items = data.templates
-          .filter((template) => template.category === category)
-          .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority] || a.title.localeCompare(b.title, "he"));
-        return h(
-          "section",
-          null,
-          h("h2", { class: "section-label" }, category),
-          h(
-            "div",
-            { class: "template-grid" },
-            items.map((template) => {
-              const usage = templateUsageCount(template.id);
-              const usageText =
-                usage === 0 ? "לא מופיעה באירוע לדוגמה" : usage === 1 ? "מופיעה באירוע אחד, כעותק נפרד" : `מופיעה ב־${usage} אירועים, כעותקים נפרדים`;
-              return h(
-                "article",
-                { class: "card" },
-                h(
-                  "div",
-                  { class: "row" },
-                  h("h3", null, template.title),
-                  h("span", { class: `pill tone-${template.priority}` }, priorityLabel[template.priority]),
-                ),
-                template.description ? h("p", { class: "copy" }, template.description) : null,
-                h(
-                  "p",
-                  { class: "fine" },
-                  `${template.defaultRole || "ללא תפקיד מוצע"} · ${formatMinutes(template.estimatedMinutes)}${template.steps.length ? ` · ${template.steps.length} שלבים` : ""}`,
-                ),
-                h("p", { class: "fine" }, usageText),
-                template.steps.length
-                  ? h(
-                      "ol",
-                      { class: "template-steps" },
-                      template.steps.map((step) => h("li", null, step)),
-                    )
-                  : null,
-              );
-            }),
-          ),
-        );
-      }),
-    ),
-  );
-}
-
-function eventView(eventId) {
-  const event = data.events.find((item) => item.id === eventId);
-  if (!event) {
-    return h(
-      "div",
-      null,
-      intro(null, "האירוע לא נמצא", "אין אירוע כזה בנתוני הדוגמה."),
-      h("a", { class: "library-link", href: "#/events" }, "חזרה לאירועים"),
-    );
-  }
-  const actions = orderedActions(event);
-  const progress = actionProgress(actions);
-  return h(
-    "div",
-    null,
-    h("a", { class: "back-link", href: "#/events" }, "כל האירועים"),
-    h(
-      "header",
-      { class: "card event-head" },
-      h("p", { class: "event-type" }, event.eventType),
-      h("h1", { class: "display" }, event.title),
-      event.description ? h("p", { class: "copy" }, event.description) : null,
-      h(
-        "dl",
-        { class: "facts" },
-        fact("מיקום", event.location || "לא צוין"),
-        fact("אחראי", event.commander || "לא צוין"),
-        fact("התחלה", formatWhen(event.startedAt)),
-        fact("סטטוס", eventStatusLabel[event.status]),
-      ),
-    ),
-    h(
-      "section",
-      { class: "actions" },
-      h("h2", { class: "display" }, "פעולות נדרשות לביצוע"),
-      h(
-        "p",
-        { class: "lead" },
-        "הרשימה שייכת לאירוע הזה. כשהנוסח שונה מהמשימה במאגר, זה מסומן על הפעולה. בתצוגה הזו אי אפשר לסמן ביצוע או לערוך.",
-      ),
-      h(
-        "div",
-        { class: "panel" },
-        progressBar(progress.done, progress.total),
-        h(
-          "p",
-          { class: "progress-copy" },
-          `${progress.done} מתוך ${progress.total} הושלמו · ${progress.pending} ממתינות · ${progress.active} בביצוע · ${progress.blocked} חסומות`,
-        ),
-      ),
-      h(
-        "div",
-        { class: "stack" },
-        actions.map((action) => actionCard(action)),
-      ),
-    ),
-  );
-}
-
-function fact(label, value) {
-  return h("div", null, h("dt", null, label), h("dd", null, value));
-}
-
-function actionCard(action) {
-  const origin = action.templateId ? data.templates.find((template) => template.id === action.templateId) : undefined;
-  const diverged = origin ? signature(origin.title, origin.description, origin.steps) !== signature(action.title, action.description, action.steps.map((step) => step.text)) : false;
-  const classes = ["card", action.status === "blocked" ? "card-blocked" : "", action.status === "done" ? "card-done" : ""].filter(Boolean).join(" ");
-  return h(
-    "article",
-    { class: classes },
-    h(
-      "div",
-      { class: "row" },
-      h(
-        "div",
-        null,
-        h("h3", null, action.title),
-        h("p", { class: "fine" }, origin ? `עותק של «${origin.title}»${diverged ? " · שונה מהנוסח שבמאגר" : ""}` : "פעולה של האירוע"),
-      ),
-      h(
-        "div",
-        { class: "pills" },
-        h("span", { class: `pill tone-${action.priority}` }, priorityLabel[action.priority]),
-        h("span", { class: `pill tone-${action.status}` }, actionStatusLabel[action.status]),
-      ),
-    ),
-    action.description ? h("p", { class: "copy" }, action.description) : null,
-    action.notes ? h("p", { class: action.status === "blocked" ? "note note-blocked" : "note" }, action.notes) : null,
-    h(
-      "p",
-      { class: "fine" },
-      `${action.category || "כללי"} · ${action.assignee ? `אחראי: ${action.assignee}` : "ללא אחראי"} · ${formatMinutes(action.estimatedMinutes)}${action.completedAt ? ` · הושלמה ${formatWhen(action.completedAt)}` : ""} · ${actionStatusLabel[action.status]}`,
-    ),
-    action.steps.length
-      ? h(
-          "ul",
-          { class: "steps" },
-          action.steps.map((step) =>
-            h(
-              "li",
-              null,
-              h("span", { class: step.done ? "mark-done" : "mark-open", "aria-hidden": "true" }, step.done ? "✓" : "○"),
-              h("span", { class: step.done ? "step-done" : "" }, step.text),
-            ),
-          ),
-        )
-      : null,
   );
 }
 
@@ -447,15 +702,18 @@ function parseRoute() {
   const path = raw.startsWith("/") ? raw : `/${raw}`;
   const parts = path.split("/").filter(Boolean);
   if (parts.length === 0) return { name: "dashboard" };
-  if (parts[0] === "events" && !parts[1]) return { name: "events" };
-  if (parts[0] === "events" && parts[1]) return { name: "event", id: decodeURIComponent(parts[1]) };
-  if (parts[0] === "templates") return { name: "templates" };
+  if (parts[0] === "products") return { name: "products" };
+  if (parts[0] === "formulas") return { name: "formulas" };
+  if (parts[0] === "usage") return { name: "usage" };
   return { name: "missing" };
 }
 
 function sourceNote() {
   if (sourceMode === "server") return "הנתונים נטענים מהשרת שהוגדר בקובץ config.js. התצוגה לקריאה בלבד.";
-  return "מוצגת הדוגמה המקומית. כדי לחבר שרת, ממלאים את הכתובת בקובץ config.js. כל עוד היא ריקה אין פנייה לרשת.";
+  const saved = localStorage.getItem(STORAGE_KEY);
+  return saved
+    ? "הנתונים נשמרים בדפדפן (localStorage). אפשר לחבר שרת בעתיד דרך config.js."
+    : "מוצגת דוגמה ראשונית. שינויים נשמרים בדפדפן לאחר העריכה הראשונה.";
 }
 
 function applySourceNote() {
@@ -468,53 +726,65 @@ function showLoadError(title, message) {
 }
 
 function render() {
-  if (!data || !Array.isArray(data.events) || !Array.isArray(data.templates)) {
-    showLoadError("הנתונים לא נטענו", "הקובץ demo.js חסר או לא נפתח ליד index.html.");
-    return;
-  }
+  if (!data) return;
   const route = parseRoute();
   const view = document.getElementById("view");
-  const navName = route.name === "event" ? "events" : route.name === "missing" ? "" : route.name;
+  const navName = route.name === "missing" ? "" : route.name;
   for (const link of document.querySelectorAll("[data-nav]")) {
     link.classList.toggle("is-active", link.dataset.nav === navName);
   }
   const screen =
     route.name === "dashboard"
       ? dashboardView()
-      : route.name === "events"
-        ? eventsView()
-        : route.name === "templates"
-          ? templatesView()
-          : route.name === "event"
-            ? eventView(route.id)
+      : route.name === "products"
+        ? productsView()
+        : route.name === "formulas"
+          ? formulasView()
+          : route.name === "usage"
+            ? usageView()
             : intro(null, "העמוד לא נמצא", "אפשר לחזור ללוח הבקרה.");
   view.replaceChildren(screen);
+  applySourceNote();
 }
 
 function configuredServer() {
-  const config = globalThis.ARAD_CONFIG;
+  const config = globalThis.HAIR_COLOR_CONFIG;
   if (!config || typeof config.serverUrl !== "string") return "";
   return config.serverUrl.trim();
+}
+
+function loadLocalState() {
+  const stored = localStorage.getItem(STORAGE_KEY);
+  if (stored) {
+    try {
+      return globalThis.normalizeHairColorState(JSON.parse(stored));
+    } catch {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  }
+  return globalThis.normalizeHairColorState(globalThis.DEMO);
 }
 
 function start() {
   if (!configuredServer()) {
     try {
-      data = globalThis.normalizeOpsState(globalThis.DEMO);
+      data = loadLocalState();
       sourceMode = "local";
+      canEdit = true;
       applySourceNote();
       render();
     } catch (error) {
-      showLoadError("הדוגמה לא נטענה", error instanceof Error ? error.message : "הדוגמה המקומית לא תקינה.");
+      showLoadError("הדוגמה לא נטענה", error instanceof Error ? error.message : "הנתונים המקומיים לא תקינים.");
     }
     return;
   }
-  if (typeof globalThis.loadOpsState !== "function") {
+  if (typeof globalThis.loadHairColorState !== "function") {
     showLoadError("החיבור לא מוכן", "הקובץ source.js חסר או לא נפתח ליד index.html.");
     return;
   }
+  canEdit = false;
   document.getElementById("view").replaceChildren(intro("שרת", "מתחבר", "טוען נתונים מהשרת שהוגדר בקובץ config.js."));
-  globalThis.loadOpsState().then(
+  globalThis.loadHairColorState().then(
     (loaded) => {
       data = loaded.data;
       sourceMode = loaded.source;
