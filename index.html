@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ערד · ניהול משימות מבצעיות</title>
-    <meta name="description" content="תצוגת מאגר משימות ופעולות לאירוע. בלי כתובת שרת מוצגת דוגמה מקומית." />
+    <title>גוון · ניהול מתכוני צבע</title>
+    <meta name="description" content="ניהול מוצרים, מתכוני ערבוב ויומן שימוש לסלון. שמירה מקומית בדפדפן." />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -12,18 +12,20 @@
     <div class="shell">
       <aside>
         <div class="brand">
-          <div class="brand-title">ערד</div>
-          <p class="muted">ניהול משימות מבצעיות</p>
+          <div class="brand-title">גוון</div>
+          <p class="muted">ניהול מתכוני צבע</p>
         </div>
         <nav>
           <a data-nav="dashboard" href="#/">לוח בקרה</a>
-          <a data-nav="events" href="#/events">אירועים</a>
-          <a data-nav="templates" href="#/templates">מאגר משימות</a>
+          <a data-nav="products" href="#/products">קטלוג מוצרים</a>
+          <a data-nav="formulas" href="#/formulas">ספריית מתכונים</a>
+          <a data-nav="usage" href="#/usage">יומן שימוש</a>
         </nav>
-        <p id="source-note" class="aside-note">מוצגת הדוגמה המקומית. כדי לחבר שרת, ממלאים את הכתובת בקובץ config.js.</p>
+        <p id="source-note" class="aside-note">מוצגת הדוגמה המקומית. הנתונים נשמרים בדפדפן כל עוד אין כתובת שרת.</p>
       </aside>
       <main id="view"></main>
     </div>
+    <div id="modal-root"></div>
     <script src="config.js"></script>
     <script src="demo.js"></script>
     <script src="source.js"></script>

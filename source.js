@@ -1,7 +1,6 @@
 (function (root) {
-  const PRIORITIES = new Set(["low", "medium", "high", "critical"]);
-  const EVENT_STATUSES = new Set(["open", "in_progress", "completed", "cancelled"]);
-  const ACTION_STATUSES = new Set(["pending", "in_progress", "done", "blocked"]);
+  const UNITS = new Set(["גרם", "יחידות", 'מ"ל']);
+  const STORAGE_KEY = "hairColorState";
 
   function fail(message) {
     throw new Error(message);
@@ -21,16 +20,15 @@
     return id;
   }
 
-  function asEnum(value, allowed, label) {
-    if (typeof value !== "string" || !allowed.has(value)) fail(`${label} לא מוכר`);
-    return value;
-  }
-
-  function asMinutes(value, label) {
-    if (value == null || value === "") return null;
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 10080) {
+  function asQuantity(value, label) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 100000) {
       fail(`${label} לא תקין`);
     }
+    return Math.round(value * 1000) / 1000;
+  }
+
+  function asUnit(value, label) {
+    if (typeof value !== "string" || !UNITS.has(value)) fail(`${label} לא מוכר`);
     return value;
   }
 
@@ -45,108 +43,102 @@
     ids.add(id);
   }
 
-  function normalizeTemplate(raw, index, ids) {
-    if (!raw || typeof raw !== "object") fail(`משימה ${index + 1} לא תקינה`);
-    const id = asId(raw.id, "מזהה משימה");
-    unique(ids, id, "מזהה משימה");
-    const title = asText(raw.title, `כותרת המשימה ${id}`, 200);
-    if (!title) fail(`למשימה ${id} חסרה כותרת`);
-    if (!Array.isArray(raw.steps)) fail(`שלבי המשימה ${id} לא תקינים`);
-    if (raw.steps.length > 40) fail(`למשימה ${id} יש יותר מדי שלבים`);
-    const steps = raw.steps.map((step, stepIndex) => {
-      const text = asText(step, `שלב ${stepIndex + 1} במשימה ${id}`, 200);
-      if (!text) fail(`שלב ריק במשימה ${id}`);
-      return text;
-    });
-    const now = new Date(0).toISOString();
+  function normalizeLine(raw, index, label, ids) {
+    if (!raw || typeof raw !== "object") fail(`${label} — שורה ${index + 1} לא תקינה`);
+    const productId = asId(raw.productId, `${label} — מוצר בשורה ${index + 1}`);
+    unique(ids, productId, `${label} — מוצר כפול בשורה ${index + 1}`);
     return {
-      id,
-      title,
-      description: asText(raw.description, `תיאור המשימה ${id}`, 2000),
-      category: asText(raw.category, `קטגוריית המשימה ${id}`, 80),
-      priority: asEnum(raw.priority, PRIORITIES, `עדיפות המשימה ${id}`),
-      estimatedMinutes: asMinutes(raw.estimatedMinutes, `משך המשימה ${id}`),
-      defaultRole: asText(raw.defaultRole, `תפקיד המשימה ${id}`, 80),
-      steps,
-      createdAt: asIso(raw.createdAt, `מועד יצירת המשימה ${id}`) || now,
-      updatedAt: asIso(raw.updatedAt, `מועד עדכון המשימה ${id}`) || now,
+      productId,
+      productName: asText(raw.productName, `${label} — שם מוצר בשורה ${index + 1}`, 200),
+      quantity: asQuantity(raw.quantity, `${label} — כמות בשורה ${index + 1}`),
+      unit: asUnit(raw.unit, `${label} — יחידה בשורה ${index + 1}`),
     };
   }
 
-  function normalizeAction(raw, index, ids, eventId) {
-    if (!raw || typeof raw !== "object") fail(`פעולה ${index + 1} באירוע ${eventId} לא תקינה`);
-    const id = asId(raw.id, "מזהה פעולה");
-    unique(ids, id, `מזהה פעולה באירוע ${eventId}`);
-    const title = asText(raw.title, `כותרת הפעולה ${id}`, 200);
-    if (!title) fail(`לפעולה ${id} חסרה כותרת`);
-    if (!Array.isArray(raw.steps)) fail(`שלבי הפעולה ${id} לא תקינים`);
-    if (raw.steps.length > 40) fail(`לפעולה ${id} יש יותר מדי שלבים`);
-    const stepIds = new Set();
-    const steps = raw.steps.map((step, stepIndex) => {
-      if (!step || typeof step !== "object") fail(`שלב ${stepIndex + 1} בפעולה ${id} לא תקין`);
-      const stepId = asId(step.id, "מזהה שלב");
-      unique(stepIds, stepId, `מזהה שלב בפעולה ${id}`);
-      const text = asText(step.text, `נוסח השלב ${stepId}`, 200);
-      if (!text) fail(`שלב ריק בפעולה ${id}`);
-      if (typeof step.done !== "boolean") fail(`מצב השלב ${stepId} לא תקין`);
-      return { id: stepId, text, done: step.done };
-    });
-    const templateId = raw.templateId == null || raw.templateId === "" ? null : asId(raw.templateId, "מזהה משימת המקור");
-    const now = new Date(0).toISOString();
+  function normalizeFormulaLine(raw, index, formulaId, ids) {
+    if (!raw || typeof raw !== "object") fail(`מתכון ${formulaId} — שורה ${index + 1} לא תקינה`);
+    const productId = asId(raw.productId, `מתכון ${formulaId} — מוצר בשורה ${index + 1}`);
+    unique(ids, productId, `מתכון ${formulaId} — מוצר כפול בשורה ${index + 1}`);
     return {
-      id,
-      templateId,
-      title,
-      description: asText(raw.description, `תיאור הפעולה ${id}`, 2000),
-      category: asText(raw.category, `קטגוריית הפעולה ${id}`, 80),
-      priority: asEnum(raw.priority, PRIORITIES, `עדיפות הפעולה ${id}`),
-      status: asEnum(raw.status, ACTION_STATUSES, `סטטוס הפעולה ${id}`),
-      assignee: asText(raw.assignee, `אחראי הפעולה ${id}`, 80),
-      estimatedMinutes: asMinutes(raw.estimatedMinutes, `משך הפעולה ${id}`),
-      steps,
-      notes: asText(raw.notes, `הערת הפעולה ${id}`, 2000),
-      order: Number.isInteger(raw.order) ? raw.order : index,
-      createdAt: asIso(raw.createdAt, `מועד יצירת הפעולה ${id}`) || now,
-      updatedAt: asIso(raw.updatedAt, `מועד עדכון הפעולה ${id}`) || now,
-      completedAt: asIso(raw.completedAt, `מועד השלמת הפעולה ${id}`),
+      productId,
+      quantity: asQuantity(raw.quantity, `מתכון ${formulaId} — כמות בשורה ${index + 1}`),
+      unit: asUnit(raw.unit, `מתכון ${formulaId} — יחידה בשורה ${index + 1}`),
     };
   }
 
-  function normalizeEvent(raw, index, ids) {
-    if (!raw || typeof raw !== "object") fail(`אירוע ${index + 1} לא תקין`);
-    const id = asId(raw.id, "מזהה אירוע");
-    unique(ids, id, "מזהה אירוע");
-    const title = asText(raw.title, `כותרת האירוע ${id}`, 200);
-    if (!title) fail(`לאירוע ${id} חסרה כותרת`);
-    if (!Array.isArray(raw.actions)) fail(`פעולות האירוע ${id} לא תקינות`);
-    const actionIds = new Set();
+  function normalizeProduct(raw, index, ids) {
+    if (!raw || typeof raw !== "object") fail(`מוצר ${index + 1} לא תקין`);
+    const id = asId(raw.id, "מזהה מוצר");
+    unique(ids, id, "מזהה מוצר");
+    const name = asText(raw.name, `שם המוצר ${id}`, 200);
+    if (!name) fail(`למוצר ${id} חסר שם`);
     const now = new Date(0).toISOString();
     return {
       id,
-      title,
-      description: asText(raw.description, `תיאור האירוע ${id}`, 2000),
-      eventType: asText(raw.eventType, `סוג האירוע ${id}`, 80),
-      status: asEnum(raw.status, EVENT_STATUSES, `סטטוס האירוע ${id}`),
-      severity: asEnum(raw.severity, PRIORITIES, `חומרת האירוע ${id}`),
-      location: asText(raw.location, `מיקום האירוע ${id}`, 200),
-      commander: asText(raw.commander, `אחראי האירוע ${id}`, 80),
-      startedAt: asIso(raw.startedAt, `מועד תחילת האירוע ${id}`) || now,
-      createdAt: asIso(raw.createdAt, `מועד יצירת האירוע ${id}`) || now,
-      updatedAt: asIso(raw.updatedAt, `מועד עדכון האירוע ${id}`) || now,
-      actions: raw.actions.map((action, actionIndex) => normalizeAction(action, actionIndex, actionIds, id)),
+      name,
+      brand: asText(raw.brand, `מותג המוצר ${id}`, 80),
+      category: asText(raw.category, `קטגוריית המוצר ${id}`, 80),
+      notes: asText(raw.notes, `הערת המוצר ${id}`, 2000),
+      createdAt: asIso(raw.createdAt, `מועד יצירת המוצר ${id}`) || now,
+      updatedAt: asIso(raw.updatedAt, `מועד עדכון המוצר ${id}`) || now,
     };
   }
 
-  function normalizeOpsState(input) {
-    if (!input || typeof input !== "object") fail("השרת לא החזיר אובייקט נתונים");
-    if (!Array.isArray(input.templates) || !Array.isArray(input.events)) {
-      fail("התשובה חייבת לכלול מערכי templates ו-events");
+  function normalizeFormula(raw, index, ids) {
+    if (!raw || typeof raw !== "object") fail(`מתכון ${index + 1} לא תקין`);
+    const id = asId(raw.id, "מזהה מתכון");
+    unique(ids, id, "מזהה מתכון");
+    const name = asText(raw.name, `שם המתכון ${id}`, 200);
+    if (!name) fail(`למתכון ${id} חסר שם`);
+    if (!Array.isArray(raw.lines)) fail(`שורות המתכון ${id} לא תקינות`);
+    if (raw.lines.length > 40) fail(`למתכון ${id} יש יותר מדי שורות`);
+    const lineIds = new Set();
+    const now = new Date(0).toISOString();
+    return {
+      id,
+      name,
+      description: asText(raw.description, `תיאור המתכון ${id}`, 2000),
+      lines: raw.lines.map((line, lineIndex) => normalizeFormulaLine(line, lineIndex, id, lineIds)),
+      createdAt: asIso(raw.createdAt, `מועד יצירת המתכון ${id}`) || now,
+      updatedAt: asIso(raw.updatedAt, `מועד עדכון המתכון ${id}`) || now,
+    };
+  }
+
+  function normalizeUsageEntry(raw, index, ids) {
+    if (!raw || typeof raw !== "object") fail(`רשומת שימוש ${index + 1} לא תקינה`);
+    const id = asId(raw.id, "מזהה רשומת שימוש");
+    unique(ids, id, "מזהה רשומת שימוש");
+    const formulaName = asText(raw.formulaName, `שם מתכון ברשומה ${id}`, 200);
+    if (!formulaName) fail(`לרשומה ${id} חסר שם מתכון`);
+    if (!Array.isArray(raw.lines)) fail(`שורות הרשומה ${id} לא תקינות`);
+    const lineIds = new Set();
+    const now = new Date(0).toISOString();
+    const formulaId = raw.formulaId == null || raw.formulaId === "" ? null : asId(raw.formulaId, "מזהה מתכון מקור");
+    return {
+      id,
+      formulaId,
+      formulaName,
+      clientName: asText(raw.clientName, `שם לקוחה ברשומה ${id}`, 120),
+      notes: asText(raw.notes, `הערת הרשומה ${id}`, 2000),
+      lines: raw.lines.map((line, lineIndex) => normalizeLine(line, lineIndex, `רשומה ${id}`, lineIds)),
+      performedAt: asIso(raw.performedAt, `מועד ביצוע ברשומה ${id}`) || now,
+      createdAt: asIso(raw.createdAt, `מועד יצירת הרשומה ${id}`) || now,
+      updatedAt: asIso(raw.updatedAt, `מועד עדכון הרשומה ${id}`) || now,
+    };
+  }
+
+  function normalizeHairColorState(input) {
+    if (!input || typeof input !== "object") fail("הנתונים חייבים להיות אובייקט");
+    if (!Array.isArray(input.products) || !Array.isArray(input.formulas) || !Array.isArray(input.usageLog)) {
+      fail("התשובה חייבת לכלול מערכי products, formulas ו-usageLog");
     }
-    const templateIds = new Set();
-    const eventIds = new Set();
+    const productIds = new Set();
+    const formulaIds = new Set();
+    const usageIds = new Set();
     return {
-      templates: input.templates.map((item, index) => normalizeTemplate(item, index, templateIds)),
-      events: input.events.map((item, index) => normalizeEvent(item, index, eventIds)),
+      products: input.products.map((item, index) => normalizeProduct(item, index, productIds)),
+      formulas: input.formulas.map((item, index) => normalizeFormula(item, index, formulaIds)),
+      usageLog: input.usageLog.map((item, index) => normalizeUsageEntry(item, index, usageIds)),
     };
   }
 
@@ -164,12 +156,13 @@
     return `${url.origin}${path === "/" ? "" : path}`;
   }
 
-  async function loadOpsState(env) {
+  async function loadHairColorState(env) {
     const scope = env || root;
-    const config = scope.ARAD_CONFIG && typeof scope.ARAD_CONFIG === "object" ? scope.ARAD_CONFIG : {};
+    const config =
+      scope.HAIR_COLOR_CONFIG && typeof scope.HAIR_COLOR_CONFIG === "object" ? scope.HAIR_COLOR_CONFIG : {};
     const serverUrl = typeof config.serverUrl === "string" ? config.serverUrl.trim() : "";
     if (!serverUrl) {
-      return { source: "local", serverUrl: "", data: normalizeOpsState(scope.DEMO) };
+      return { source: "local", serverUrl: "", data: normalizeHairColorState(scope.DEMO) };
     }
     const base = serverBase(serverUrl);
     const headers = { Accept: "application/json" };
@@ -190,9 +183,11 @@
     } catch {
       fail("השרת לא החזיר JSON.");
     }
-    return { source: "server", serverUrl: base, data: normalizeOpsState(body) };
+    return { source: "server", serverUrl: base, data: normalizeHairColorState(body) };
   }
 
-  root.normalizeOpsState = normalizeOpsState;
-  root.loadOpsState = loadOpsState;
+  root.HAIR_COLOR_UNITS = [...UNITS];
+  root.HAIR_COLOR_STORAGE_KEY = STORAGE_KEY;
+  root.normalizeHairColorState = normalizeHairColorState;
+  root.loadHairColorState = loadHairColorState;
 })(globalThis);
